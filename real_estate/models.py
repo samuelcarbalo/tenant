@@ -20,6 +20,7 @@ class RealEstateOffer(TimeStampedModel):
     PROPERTY_TYPE_CHOICES = [
         ("house", "Casa"),
         ("apartment", "Apartamento"),
+        ("studio", "Apartaestudio (habitación)"),
         ("lot", "Lote/Terreno"),
         ("commercial", "Local Comercial"),
         ("farm", "Finca"),
