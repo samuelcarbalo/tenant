@@ -48,9 +48,9 @@ def sync_sports_module_status(user) -> bool:
 def user_has_active_sports_module(user) -> bool:
     if not user or not getattr(user, "is_authenticated", True):
         return False
-    if getattr(user, "has_unlimited_credits", False):
-        return True
-    if getattr(user, "is_superuser", False):
+    from authentication.credits import can_bypass_credit_check
+
+    if can_bypass_credit_check(user):
         return True
     try:
         from core.permissions import _is_sports_super_admin
@@ -74,7 +74,9 @@ def activate_or_extend_sports_module(user: User) -> User:
     now = timezone.now()
     credits_spent = 0
 
-    if not getattr(fresh, "has_unlimited_credits", False):
+    from authentication.credits import can_bypass_credit_check
+
+    if not can_bypass_credit_check(fresh):
         if fresh.credits < CREDIT_COST_SPORTS_MODULE:
             raise ValidationError(
                 {

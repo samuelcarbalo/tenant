@@ -1,7 +1,7 @@
-from datetime import timedelta
+import uuid
 from django.utils import timezone
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
@@ -36,7 +36,6 @@ class RealEstateOfferViewSet(viewsets.ModelViewSet):
         "property_type",
         "location",
         "is_active",
-        "organization",
     ]
     search_fields = ["title", "description", "location", "contact_name"]
     ordering_fields = ["price", "posted_at", "views_count"]
@@ -51,41 +50,80 @@ class RealEstateOfferViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ["list", "retrieve"]:
             return [AllowAny()]
-        elif self.action in ["create", "update", "partial_update", "destroy"]:
+        if self.action in ["create", "update", "partial_update", "destroy", "renew"]:
             return [IsAuthenticated(), IsManagerOfOrganization()]
-        return [AllowAny()]
+        if self.action == "my_offers":
+            return [IsAuthenticated()]
+        return super().get_permissions()
+
+    def _apply_organization_filter(self, queryset):
+        """
+        `organization` acepta slug o UUID.
+        No pasa por DjangoFilter: el FK espera solo el id y un slug devolvía 400.
+        """
+        org_param = (self.request.query_params.get("organization") or "").strip()
+        if not org_param:
+            return queryset
+        org_filter = Q(organization__slug=org_param)
+        try:
+            uuid.UUID(org_param)
+        except ValueError:
+            pass
+        else:
+            org_filter |= Q(organization_id=org_param)
+        return queryset.filter(org_filter)
+
+    def _public_visibility(self, *, include_expired=False):
+        """Catálogo público: activas, aprobadas y vigentes (salvo show_expired)."""
+        filters = {
+            "is_active": True,
+            "moderation_status": "approved",
+        }
+        if not include_expired:
+            filters["expires_at__gt"] = timezone.now()
+        return filters
 
     def get_queryset(self):
         """
         Filtrar ofertas por organización, estado y vigencia.
+
+        El catálogo público nunca incluye rechazadas, pendientes ni inactivas.
+        El autor y un admin de plataforma sí pueden ver, editar, borrar y
+        renovar las suyas aunque estén expiradas u ocultas por moderación.
         """
         user = self.request.user
-        # Optimización N+1 queries
+        authenticated = bool(getattr(user, "is_authenticated", False))
         queryset = RealEstateOffer.objects.select_related("organization", "posted_by")
+        queryset = self._apply_organization_filter(queryset)
 
-        # Si el manager solicita sus propias ofertas
-        if user.is_authenticated and (
-            user.role in ("manager", "admin") or user_is_platform_elevated(user)
-        ):
-            my_offers = self.request.query_params.get("my_offers", "false")
-            if my_offers.lower() == "true":
-                queryset = queryset.filter(posted_by=user)
+        if self.action in ("update", "partial_update", "destroy", "renew"):
+            if not authenticated:
+                return queryset.none()
+            if user_is_platform_elevated(user):
+                return queryset
+            return queryset.filter(posted_by=user)
 
-        # Filtrar por organización (slug o ID) si viene en query_params
-        org_slug = self.request.query_params.get("organization")
-        if org_slug:
-            queryset = queryset.filter(organization__slug=org_slug)
+        include_expired = (
+            self.request.query_params.get("show_expired", "false").lower() == "true"
+        )
+        my_offers = self.request.query_params.get("my_offers", "false").lower() == "true"
+        can_see_own = authenticated and (
+            getattr(user, "role", None) in ("manager", "admin")
+            or user_is_platform_elevated(user)
+        )
 
-        # Por defecto, usuarios no autenticados solo ven ofertas activas y no expiradas
-        show_expired = self.request.query_params.get("show_expired", "false")
-        my_offers = self.request.query_params.get("my_offers", "false")
-        if show_expired.lower() != "true":
-            filters = {"is_active": True, "expires_at__gt": timezone.now()}
-            if my_offers.lower() != "true":
-                filters["moderation_status"] = "approved"
-            queryset = queryset.filter(**filters)
+        if self.action == "retrieve" and authenticated:
+            public_qs = queryset.filter(
+                **self._public_visibility(include_expired=include_expired)
+            )
+            if user_is_platform_elevated(user):
+                return queryset
+            return (public_qs | queryset.filter(posted_by=user)).distinct()
 
-        return queryset
+        if my_offers and can_see_own:
+            return queryset.filter(posted_by=user)
+
+        return queryset.filter(**self._public_visibility(include_expired=include_expired))
 
     def perform_create(self, serializer):
         """
@@ -164,10 +202,8 @@ class RealEstateOfferViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Solo permitir renovar si expira pronto (menos de 5 días)
-        if not offer.is_expired and offer.expires_at > timezone.now() + timedelta(
-            days=25
-        ):
+        # Solo renovar si ya expiró o le quedan 5 días o menos.
+        if not offer.is_expired and offer.days_remaining > 5:
             return Response(
                 {"error": "La oferta aún está vigente por más de 5 días."},
                 status=status.HTTP_400_BAD_REQUEST,

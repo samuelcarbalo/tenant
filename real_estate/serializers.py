@@ -78,6 +78,7 @@ class RealEstateOfferCreateUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = RealEstateOffer
         fields = [
+            "id",
             "title",
             "description",
             "price",
@@ -91,6 +92,7 @@ class RealEstateOfferCreateUpdateSerializer(serializers.ModelSerializer):
             "contact_email",
             "is_featured",
         ]
+        read_only_fields = ["id"]
 
     def validate_price(self, value):
         if value is not None and value <= 0:
