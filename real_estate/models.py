@@ -60,7 +60,34 @@ class RealEstateOffer(TimeStampedModel):
         help_text="URL pública de la imagen (archivo subido o enlace HTTPS).",
     )
 
-    location = models.CharField(max_length=255, blank=True, db_index=True)
+    location = models.CharField(
+        max_length=255,
+        blank=True,
+        db_index=True,
+        help_text="Etiqueta pública (barrio, sector o zona).",
+    )
+    latitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Latitud pública mostrada en el mapa (puede estar desplazada).",
+    )
+    longitude = models.DecimalField(
+        max_digits=9,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        help_text="Longitud pública mostrada en el mapa (puede estar desplazada).",
+    )
+    is_approximate_location = models.BooleanField(
+        default=True,
+        help_text="Si True, la publicación muestra una zona aproximada (círculo) por seguridad.",
+    )
+    privacy_radius_meters = models.PositiveIntegerField(
+        default=400,
+        help_text="Radio del área aproximada en metros (recomendado 300–500).",
+    )
     category = models.CharField(
         max_length=20,
         choices=CATEGORY_CHOICES,
