@@ -83,7 +83,56 @@ class RealEstateAPITests(APITestCase):
         self.assertEqual(self.manager.credits, 95)
         offer = RealEstateOffer.objects.get(pk=res.data["id"])
         self.assertEqual(offer.image_url, "https://cdn.example.com/apto.jpg")
+        self.assertEqual(offer.images, ["https://cdn.example.com/apto.jpg"])
         self.assertGreater(offer.expires_at, timezone.now() + timedelta(days=29))
+
+    def test_create_accepts_gallery_and_syncs_cover(self):
+        self.client.force_authenticate(self.manager)
+        gallery = [
+            f"https://cdn.example.com/foto{i}.jpg" for i in range(1, 4)
+        ]
+        res = self.client.post(
+            f"{API}/real-estate/offers/",
+            {
+                "title": "Casa con galería",
+                "description": "Tres fotos",
+                "price": "220000000",
+                "currency": "COP",
+                "location": "Montelíbano",
+                "category": "sale",
+                "property_type": "house",
+                "images": gallery,
+                "contact_phone": "3001112233",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        self.assertEqual(res.data["images"], gallery)
+        self.assertEqual(res.data["image"], gallery[0])
+        offer = RealEstateOffer.objects.get(pk=res.data["id"])
+        self.assertEqual(offer.images, gallery)
+        self.assertEqual(offer.image_url, gallery[0])
+
+    def test_create_rejects_more_than_five_images(self):
+        self.client.force_authenticate(self.manager)
+        too_many = [f"https://cdn.example.com/x{i}.jpg" for i in range(6)]
+        res = self.client.post(
+            f"{API}/real-estate/offers/",
+            {
+                "title": "Demasiadas fotos",
+                "description": "Debe fallar",
+                "price": "100000000",
+                "location": "Montelíbano",
+                "category": "sale",
+                "property_type": "apartment",
+                "images": too_many,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST, res.data)
+        payload = str(res.data).lower()
+        self.assertIn("images", payload)
+        self.assertIn("máximo 5", payload)
 
     def test_create_rejects_insufficient_credits(self):
         self.manager.credits = 2

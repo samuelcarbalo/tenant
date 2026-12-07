@@ -57,7 +57,12 @@ class RealEstateOffer(TimeStampedModel):
     image_url = models.URLField(
         max_length=500,
         blank=True,
-        help_text="URL pública de la imagen (archivo subido o enlace HTTPS).",
+        help_text="URL pública de la portada (sincronizada con images[0]).",
+    )
+    images = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Galería de hasta 5 URLs HTTPS. La primera es la portada/principal.",
     )
 
     location = models.CharField(
@@ -151,16 +156,41 @@ class RealEstateOffer(TimeStampedModel):
         return (self.expires_at - timezone.now()).days
 
     @property
+    def gallery_urls(self) -> list[str]:
+        """Lista limpia de URLs de la galería (máx. 5), con fallback a image_url/file."""
+        raw = self.images if isinstance(self.images, list) else []
+        urls: list[str] = []
+        for item in raw:
+            url = str(item or "").strip()
+            if url and url not in urls:
+                urls.append(url)
+            if len(urls) >= 5:
+                break
+        if not urls:
+            legacy = (self.image_url or "").strip()
+            if legacy:
+                urls.append(legacy)
+            elif self.image:
+                try:
+                    file_url = self.image.url
+                except ValueError:
+                    file_url = ""
+                if file_url:
+                    urls.append(file_url)
+        return urls
+
+    @property
     def public_image_url(self):
-        url = (self.image_url or "").strip()
-        if url:
-            return url
-        if self.image:
-            try:
-                return self.image.url
-            except ValueError:
-                return ""
+        gallery = self.gallery_urls
+        if gallery:
+            return gallery[0]
         return ""
+
+    def sync_cover_from_gallery(self):
+        """Mantener image_url = primera foto para listados/SEO legacy."""
+        gallery = self.gallery_urls
+        self.image_url = gallery[0] if gallery else ""
+        self.images = gallery
 
     def renew(self, days=30):
         """Renovar la oferta por X días más"""
