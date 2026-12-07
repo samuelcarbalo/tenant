@@ -18,13 +18,40 @@ class InsufficientCredits(APIException):
     default_code = "insufficient_credits"
 
 
+def can_bypass_credit_check(user) -> bool:
+    """
+    True si el usuario no debe validar ni descontar saldo:
+    Super Admin L1/L2, is_superuser o is_unlimited_credits.
+    """
+    if user is None:
+        return False
+    if getattr(user, "has_unlimited_credits", False):
+        return True
+    # Fallback si llega un user fresco sin property resuelta (tests / mocks)
+    if getattr(user, "is_unlimited_credits", False) or getattr(user, "is_superuser", False):
+        return True
+    level = int(getattr(user, "admin_level", 0) or 0)
+    if level in (1, 2):
+        return True
+    role = str(getattr(user, "role", "") or "").strip().upper()
+    hierarchy = str(getattr(user, "hierarchy_role", "") or "").strip().upper()
+    bypass_roles = {
+        "SUPER_ADMIN",
+        "SUPER_ADMIN_L1",
+        "SUPER_ADMIN_L2",
+        "SUPER_ADMIN_LEVEL_1",
+        "SUPER_ADMIN_LEVEL_2",
+    }
+    return role in bypass_roles or hierarchy in bypass_roles
+
+
 def charge_credits(user, amount: int, error_detail: str) -> int:
     """
     Cobra créditos al usuario bloqueado (select_for_update).
-    Superuser / is_unlimited_credits no descuenta.
+    Omite cobro para Super Admin L1/L2, is_superuser e is_unlimited_credits.
     """
-    if getattr(user, "has_unlimited_credits", False):
-        return user.credits
+    if can_bypass_credit_check(user):
+        return getattr(user, "credits", 0) or 0
     if user.credits < amount:
         raise ValidationError({"detail": error_detail})
     user.credits -= amount
@@ -59,8 +86,8 @@ def charge_store_publish(user) -> int:
     - Sin membresía y saldo ≥ 250 → descuenta 250 y activa 30 días ilimitados.
     - Sin membresía y saldo ≥ 10 → 10 créditos por producto.
     """
-    if getattr(user, "has_unlimited_credits", False):
-        return user.credits
+    if can_bypass_credit_check(user):
+        return getattr(user, "credits", 0) or 0
 
     if user_has_active_store_unlimited(user):
         return user.credits

@@ -200,7 +200,25 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
 
     @property
     def has_unlimited_credits(self) -> bool:
-        return bool(self.is_unlimited_credits or self.is_superuser)
+        """
+        Exoneración de cobro de créditos:
+        - flag is_unlimited_credits
+        - is_superuser / Super Admin Nivel 1
+        - Super Admin Nivel 2 (admin_level == 2)
+        - role/hierarchy SUPER_ADMIN_* / SUPER_ADMIN_LEVEL_*
+        """
+        if self.is_unlimited_credits or self.is_superuser:
+            return True
+        if self.is_platform_admin:
+            return True
+        role = str(getattr(self, "role", "") or "").strip().upper()
+        return role in {
+            "SUPER_ADMIN",
+            "SUPER_ADMIN_L1",
+            "SUPER_ADMIN_L2",
+            "SUPER_ADMIN_LEVEL_1",
+            "SUPER_ADMIN_LEVEL_2",
+        }
 
     def spend_credits(self, amount: int) -> bool:
         """Descuenta créditos. True si se cobró o es ilimitado; False si no alcanza."""
