@@ -190,17 +190,29 @@ class ConversationViewSet(viewsets.ModelViewSet):
         from real_estate.models import RealEstateOffer
 
         offer_id = request.data.get("offer_id")
-        initial_message = request.data.get("initial_message", "").strip()
+        initial_message = str(request.data.get("initial_message") or "").strip()
 
         if not offer_id:
             return Response({"error": "offer_id es requerido."}, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            offer = RealEstateOffer.objects.get(
-                pk=offer_id,
-                organization=request.user.organization,
-            )
-        except RealEstateOffer.DoesNotExist:
+        visible = RealEstateOffer.objects.filter(
+            pk=offer_id,
+            is_active=True,
+            moderation_status="approved",
+            expires_at__gt=timezone.now(),
+        )
+        if not request.user.is_superuser:
+            org_ids = []
+            if getattr(request.user, "organization_id", None):
+                org_ids.append(request.user.organization_id)
+            current_org = getattr(request, "current_organization", None)
+            if current_org is not None:
+                org_ids.append(current_org.id)
+            if org_ids:
+                visible = visible.filter(organization_id__in=org_ids)
+
+        offer = visible.select_related("posted_by", "organization").first()
+        if offer is None:
             return Response({"error": "Propiedad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
 
         if offer.posted_by_id == request.user.id:
