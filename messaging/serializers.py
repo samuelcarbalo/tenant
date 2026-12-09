@@ -181,7 +181,7 @@ def _build_context(conversation):
             "id": str(obj.id),
             "title": obj.title,
             "subtitle": f"{obj.price} {obj.currency}",
-            "url_path": f"/real-estate/{obj.id}",
+            "url_path": f"/bienes-raices/{obj.id}",
         }
 
     return {

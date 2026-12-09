@@ -23,6 +23,7 @@ from .services import (
     get_or_create_conversation,
     get_user_unread_total,
     mark_conversation_as_read,
+    real_estate_contact_body,
     send_message,
     user_can_access_conversation,
 )
@@ -190,28 +191,23 @@ class ConversationViewSet(viewsets.ModelViewSet):
         from real_estate.models import RealEstateOffer
 
         offer_id = request.data.get("offer_id")
-        initial_message = str(request.data.get("initial_message") or "").strip()
+        initial_message = str(request.data.get("initial_message") or "")
 
         if not offer_id:
             return Response({"error": "offer_id es requerido."}, status=status.HTTP_400_BAD_REQUEST)
 
-        visible = RealEstateOffer.objects.filter(
-            pk=offer_id,
-            is_active=True,
-            moderation_status="approved",
-            expires_at__gt=timezone.now(),
+        # El catálogo es público: cualquier usuario autenticado puede escribir
+        # al anunciante de una publicación visible, aunque su org no coincida.
+        offer = (
+            RealEstateOffer.objects.filter(
+                pk=offer_id,
+                is_active=True,
+                moderation_status="approved",
+                expires_at__gt=timezone.now(),
+            )
+            .select_related("posted_by", "organization")
+            .first()
         )
-        if not request.user.is_superuser:
-            org_ids = []
-            if getattr(request.user, "organization_id", None):
-                org_ids.append(request.user.organization_id)
-            current_org = getattr(request, "current_organization", None)
-            if current_org is not None:
-                org_ids.append(current_org.id)
-            if org_ids:
-                visible = visible.filter(organization_id__in=org_ids)
-
-        offer = visible.select_related("posted_by", "organization").first()
         if offer is None:
             return Response({"error": "Propiedad no encontrada."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -226,12 +222,14 @@ class ConversationViewSet(viewsets.ModelViewSet):
             interested_user=request.user,
         )
 
-        if initial_message:
+        try:
             send_message(
                 conversation=conversation,
                 sender=request.user,
-                body=initial_message,
+                body=real_estate_contact_body(initial_message, offer),
             )
+        except (PermissionError, ValueError) as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         out = ConversationDetailSerializer(conversation, context={"request": request})
         return Response(

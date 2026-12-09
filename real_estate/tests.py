@@ -250,6 +250,51 @@ class RealEstateAPITests(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
         self.assertEqual(res.data["conversation_type"], "real_estate")
 
+    def test_empty_contact_message_reaches_owner_and_reuses_thread(self):
+        from messaging.models import ConversationParticipant, Message
+
+        offer = self._offer(title="Casa centro")
+        self.client.force_authenticate(self.buyer)
+        res = self.client.post(
+            f"{API}/messaging/conversations/start-real-estate/",
+            {"offer_id": str(offer.id), "initial_message": "   "},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        conv_id = res.data["id"]
+        body = Message.objects.get(conversation_id=conv_id).body
+        self.assertIn(
+            "Hola, estoy interesado en esta propiedad. ¿Podríamos agendar una visita?",
+            body,
+        )
+        self.assertIn("Casa centro", body)
+
+        owner = ConversationParticipant.objects.get(
+            conversation_id=conv_id,
+            user=self.manager,
+        )
+        self.assertEqual(owner.unread_count, 1)
+
+        self.client.force_authenticate(self.manager)
+        inbox = self.client.get(f"{API}/messaging/conversations/")
+        self.assertEqual(inbox.status_code, status.HTTP_200_OK, inbox.data)
+        ids = [row["id"] for row in inbox.data["results"]]
+        self.assertIn(str(conv_id), ids)
+        unread = self.client.get(f"{API}/messaging/conversations/unread-count/")
+        self.assertGreaterEqual(unread.data["unread_count"], 1)
+
+        self.client.force_authenticate(self.buyer)
+        again = self.client.post(
+            f"{API}/messaging/conversations/start-real-estate/",
+            {"offer_id": str(offer.id), "initial_message": "Quiero verla mañana"},
+            format="json",
+        )
+        self.assertEqual(again.status_code, status.HTTP_200_OK, again.data)
+        self.assertEqual(str(again.data["id"]), str(conv_id))
+        self.assertEqual(Message.objects.filter(conversation_id=conv_id).count(), 2)
+        owner.refresh_from_db()
+        self.assertEqual(owner.unread_count, 2)
+
     def test_buyer_cannot_chat_about_hidden_listing(self):
         offer = self._offer(moderation_status="pendiente_revision", is_active=False)
         self.client.force_authenticate(self.buyer)
