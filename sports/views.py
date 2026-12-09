@@ -8,7 +8,8 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from django.db import DatabaseError
-from django.db.models import Q, Count, Prefetch, F
+from django.db.models import Count, F, IntegerField, OuterRef, Prefetch, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.db.utils import OperationalError, ProgrammingError
 from django.core.cache import cache
 from django.utils import timezone
@@ -100,6 +101,18 @@ from .roster_import import RosterHeaderError, import_team_roster, roster_templat
 
 logger = logging.getLogger(__name__)
 
+
+def _related_count(model, fk_name):
+    """Cuenta filas hijas sin el producto cartesiano de varios Count(distinct)."""
+    subquery = (
+        model.objects.filter(**{fk_name: OuterRef("pk")})
+        .order_by()
+        .values(fk_name)
+        .annotate(total=Count("pk"))
+        .values("total")
+    )
+    return Coalesce(Subquery(subquery[:1], output_field=IntegerField()), 0)
+
 ROSTER_IMPORT_FORBIDDEN = (
     "Solo un Super Admin (Nivel 1 o Nivel 2) o el creador del torneo puede cargar "
     "plantillas de jugadores desde Excel."
@@ -163,8 +176,8 @@ class TournamentViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
         is_super_admin = user.is_authenticated and _is_sports_super_admin(user)
 
         queryset = Tournament.objects.select_related("organization", "posted_by").annotate(
-            teams_count=Count("teams", distinct=True),
-            matches_count=Count("matches", distinct=True),
+            teams_count=_related_count(Team, "tournament"),
+            matches_count=_related_count(Match, "tournament"),
         )
 
         # Filtrar por tipo de deporte
@@ -172,9 +185,9 @@ class TournamentViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
         if sport_type:
             queryset = queryset.filter(sport_type=sport_type)
 
-        # Filtrar por estado
+        # En el calendario, status filtra partidos, no el torneo.
         status_param = self.request.query_params.get("status")
-        if status_param:
+        if status_param and self.action != "schedule":
             queryset = queryset.filter(status=status_param)
 
         # Filtrar por organización
@@ -556,7 +569,7 @@ class TournamentViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
         tournament = self.get_object()
         matches = (
             Match.objects.filter(tournament=tournament)
-            .select_related("home_team", "away_team", "phase", "group")
+            .select_related("tournament", "home_team", "away_team", "phase", "group")
             .order_by("match_date")
         )
 
@@ -575,7 +588,9 @@ class TournamentViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
         if group_param:
             matches = matches.filter(group__slug=group_param)
 
-        serializer = MatchListSerializer(matches, many=True)
+        serializer = MatchListSerializer(
+            matches, many=True, context={"request": request}
+        )
         return Response(serializer.data)
 
     @action(detail=False, methods=["get"], permission_classes=[IsAuthenticated])
@@ -822,11 +837,13 @@ class TeamViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
         team = self.get_object()
         matches = (
             Match.objects.filter(Q(home_team=team) | Q(away_team=team))
-            .select_related("home_team", "away_team")
+            .select_related("tournament", "home_team", "away_team", "phase", "group")
             .order_by("match_date")
         )
 
-        serializer = MatchListSerializer(matches, many=True)
+        serializer = MatchListSerializer(
+            matches, many=True, context={"request": request}
+        )
         return Response(serializer.data)
 
     @action(detail=False, methods=["get"], url_path="import-roster-template")
@@ -1268,8 +1285,24 @@ class MatchViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = Match.objects.select_related(
-            "tournament", "home_team", "away_team"
-        ).prefetch_related("events", "events__player")
+            "tournament",
+            "home_team",
+            "away_team",
+            "phase",
+            "group",
+        )
+        if self.action == "retrieve":
+            queryset = queryset.select_related(
+                "home_team__tournament",
+                "away_team__tournament",
+            ).prefetch_related(
+                Prefetch(
+                    "events",
+                    queryset=MatchEvent.objects.select_related("player", "team").order_by(
+                        "minute", "created_at"
+                    ),
+                )
+            )
 
         # Filtros
         tournament_slug = self.request.query_params.get("tournament")
@@ -1668,20 +1701,28 @@ class MatchViewSet(SportsSubscriptionGuardMixin, viewsets.ModelViewSet):
             }
 
         try:
-            lineups = MatchLineup.objects.filter(match=match).select_related(
-                "player", "team"
+            rows = list(
+                MatchLineup.objects.filter(match=match).select_related("player", "team")
             )
-            home_lineup = lineups.filter(team=match.home_team)
-            away_lineup = lineups.filter(team=match.away_team)
+            home_rows = [row for row in rows if row.team_id == match.home_team_id]
+            away_rows = [row for row in rows if row.team_id == match.away_team_id]
             home_block = team_block(
                 match.home_team,
-                MatchLineupSerializer(home_lineup.filter(is_starter=True), many=True).data,
-                MatchLineupSerializer(home_lineup.filter(is_starter=False), many=True).data,
+                MatchLineupSerializer(
+                    [row for row in home_rows if row.is_starter], many=True
+                ).data,
+                MatchLineupSerializer(
+                    [row for row in home_rows if not row.is_starter], many=True
+                ).data,
             )
             away_block = team_block(
                 match.away_team,
-                MatchLineupSerializer(away_lineup.filter(is_starter=True), many=True).data,
-                MatchLineupSerializer(away_lineup.filter(is_starter=False), many=True).data,
+                MatchLineupSerializer(
+                    [row for row in away_rows if row.is_starter], many=True
+                ).data,
+                MatchLineupSerializer(
+                    [row for row in away_rows if not row.is_starter], many=True
+                ).data,
             )
         except DatabaseError:
             logger.exception("No se pudo consultar la alineación del partido %s", match.id)

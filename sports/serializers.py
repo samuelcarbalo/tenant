@@ -237,6 +237,8 @@ class TournamentDetailSerializer(serializers.ModelSerializer):
         source="get_sport_type_display", read_only=True
     )
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    teams_count = serializers.IntegerField(read_only=True)
+    matches_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Tournament
@@ -272,7 +274,7 @@ class TeamListSerializer(serializers.ModelSerializer):
     """Serializer para listado de equipos"""
 
     tournament_name = serializers.CharField(source="tournament.name", read_only=True)
-    players_count = serializers.IntegerField(source="players.count", read_only=True)
+    players_count = serializers.SerializerMethodField()
     position = serializers.SerializerMethodField()
     can_edit = serializers.SerializerMethodField()
 
@@ -313,17 +315,27 @@ class TeamListSerializer(serializers.ModelSerializer):
     def get_can_edit(self, obj):
         return _request_user_can_edit_team(self, obj)
 
+    def get_players_count(self, obj):
+        annotated = getattr(obj, "players_count", None)
+        if isinstance(annotated, int):
+            return annotated
+        return obj.players.filter(is_active=True).count()
+
     def get_position(self, obj):
-        """Calcular posición en la tabla (orden según deporte)."""
-        if obj.tournament.sport_type == "softball":
-            order = ("-points", "-won", "-average", "-runs", "name")
-        else:
-            order = ("-points", "-goals_for", "name")
-        teams = Team.objects.filter(tournament=obj.tournament).order_by(*order)
-        for idx, team in enumerate(teams, 1):
-            if team.id == obj.id:
-                return idx
-        return None
+        """Posición en la tabla, calculada una vez por torneo y reutilizada."""
+        cache = self.context.setdefault("_team_positions", {})
+        ranking = cache.get(obj.tournament_id)
+        if ranking is None:
+            if obj.tournament.sport_type == "softball":
+                order = ("-points", "-won", "-average", "-runs", "name")
+            else:
+                order = ("-points", "-goals_for", "name")
+            ids = Team.objects.filter(tournament_id=obj.tournament_id).order_by(*order).values_list(
+                "id", flat=True
+            )
+            ranking = {team_id: index for index, team_id in enumerate(ids, 1)}
+            cache[obj.tournament_id] = ranking
+        return ranking.get(obj.id)
 
     def to_representation(self, instance):
         return _hide_coach_phone(self, instance, super().to_representation(instance))
@@ -649,7 +661,7 @@ class GroupMembershipSerializer(serializers.ModelSerializer):
 
 class CompetitionGroupSerializer(serializers.ModelSerializer):
     memberships = GroupMembershipSerializer(many=True, read_only=True)
-    teams_count = serializers.IntegerField(source="memberships.count", read_only=True)
+    teams_count = serializers.SerializerMethodField()
 
     class Meta:
         model = CompetitionGroup
@@ -662,6 +674,9 @@ class CompetitionGroupSerializer(serializers.ModelSerializer):
             "teams_count",
             "memberships",
         ]
+
+    def get_teams_count(self, obj):
+        return len(obj.memberships.all())
 
 
 class BracketNodeSerializer(serializers.ModelSerializer):
