@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import Notification, NotificationType
@@ -23,13 +24,38 @@ def create_notification(*, user, notification_type, message, extra_data=None):
     return notification
 
 
-def notify_chat_message(*, recipient, sender, conversation_id, preview):
-    create_notification(
+def notify_chat_message(*, recipient, sender, conversation_id, preview, already_read=False):
+    """Crea la alerta del chat. Si el destinatario ya tiene ese hilo abierto, nace leída."""
+    notification = Notification.objects.create(
         user=recipient,
-        notification_type=NotificationType.CHAT_MESSAGE,
+        type=NotificationType.CHAT_MESSAGE,
         message=f"Nuevo mensaje de {sender.full_name or sender.username}: {preview[:120]}",
-        extra_data={"link": f"/messages/{conversation_id}"},
+        read_at=timezone.now() if already_read else None,
+        extra_data={
+            "link": f"/messages/{conversation_id}",
+            "conversation_id": str(conversation_id),
+            "sender_id": str(sender.id),
+        },
     )
+    if not already_read:
+        broadcast_notification(notification)
+    return notification
+
+
+def mark_chat_notifications_read(*, user, conversation_id):
+    """Marca como leídas las alertas de chat de una conversación concreta."""
+    conv = str(conversation_id)
+    link = f"/messages/{conv}"
+    now = timezone.now()
+    return Notification.objects.filter(
+        user=user,
+        type=NotificationType.CHAT_MESSAGE,
+        read_at__isnull=True,
+    ).filter(
+        Q(extra_data__conversation_id=conv)
+        | Q(extra_data__link=link)
+        | Q(extra_data__link__startswith=f"{link}?")
+    ).update(read_at=now, updated_at=now)
 
 
 def notify_job_status_change(*, application):

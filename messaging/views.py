@@ -138,6 +138,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
     def messages(self, request, pk=None):
         """Obtener mensajes de una conversación (paginados, más recientes primero)."""
         conversation = self.get_object()
+        mark_conversation_as_read(conversation, request.user)
         queryset = conversation.messages.filter(is_deleted=False).select_related("sender")
 
         before = request.query_params.get("before")
