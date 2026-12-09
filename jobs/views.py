@@ -1,11 +1,12 @@
+from decimal import Decimal, InvalidOperation
+
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
 
-# from django.db.models import Q
 from django.utils import timezone
-from django.db.models import F
+from django.db.models import F, Q
 
 from datetime import timedelta
 
@@ -21,6 +22,15 @@ from .serializers import (
 )
 from core.permissions import resolve_request_organization, user_is_platform_elevated
 from .permissions import IsManagerOfOrganization, CanApplyToJob
+
+
+def _decimal_query(raw):
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        return None
 
 
 class JobOfferViewSet(viewsets.ModelViewSet):
@@ -95,6 +105,21 @@ class JobOfferViewSet(viewsets.ModelViewSet):
                 filters["moderation_status"] = "approved"
             queryset = queryset.filter(**filters)
 
+        location = (self.request.query_params.get("location") or "").strip()
+        if location:
+            queryset = queryset.filter(location__icontains=location)
+
+        min_salary = _decimal_query(self.request.query_params.get("salary_min"))
+        if min_salary is not None:
+            queryset = queryset.filter(
+                Q(salary_min__gte=min_salary) | Q(salary_max__gte=min_salary)
+            )
+        max_salary = _decimal_query(self.request.query_params.get("salary_max"))
+        if max_salary is not None:
+            queryset = queryset.filter(
+                Q(salary_max__lte=max_salary) | Q(salary_min__lte=max_salary)
+            )
+
         return queryset
 
     def perform_create(self, serializer):
@@ -103,7 +128,6 @@ class JobOfferViewSet(viewsets.ModelViewSet):
         from authentication.models import User
 
         user = self.request.user
-        print(f"DEBUG: User is {user} - Auth: {user.is_authenticated}")
 
         org = resolve_request_organization(self.request)
         company_name = user.company_name or (
@@ -111,7 +135,6 @@ class JobOfferViewSet(viewsets.ModelViewSet):
         ) or (
             user.get_full_name() if user_is_platform_elevated(user) else None
         ) or "Plataforma"
-        print(f"DEBUG: Company name is {company_name}")
         if not org:
             raise ValidationError(
                 {
@@ -171,11 +194,10 @@ class JobOfferViewSet(viewsets.ModelViewSet):
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
-
-        # Incremento atómico de vistas
         JobOffer.objects.filter(pk=instance.pk).update(views_count=F("views_count") + 1)
-
-        return super().retrieve(request, *args, **kwargs)
+        instance.refresh_from_db(fields=["views_count"])
+        serializer = self.get_serializer(instance)
+        return Response(serializer.data)
 
     @action(detail=True, methods=["post"])
     def renew(self, request, pk=None):
@@ -202,11 +224,22 @@ class JobOfferViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], permission_classes=[IsAuthenticated])
     def apply(self, request, pk=None):
         """Postularse a una oferta (interna o redirección externa)."""
-        offer = self.get_object()
+        offer = JobOffer.objects.filter(pk=pk).first()
+        if offer is None:
+            return Response({"error": "Oferta no encontrada."}, status=status.HTTP_404_NOT_FOUND)
 
-        if offer.is_expired:
+        if offer.posted_by_id == request.user.id:
             return Response(
-                {"error": "Esta oferta ha expirado."},
+                {"error": "No puedes postularte a tu propia oferta."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if (
+            not offer.is_active
+            or offer.is_expired
+            or offer.moderation_status != "approved"
+        ):
+            return Response(
+                {"error": "Esta oferta no está disponible para postulaciones."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -359,11 +392,6 @@ class JobApplicationViewSet(viewsets.ModelViewSet):
         """Solo managers pueden actualizar estado y notas"""
         application = self.get_object()
         user = request.user
-        print(f"User role: {user.role}")
-        print(f"User org: {user.organization}")
-        print(f"Offer org: {application.offer.organization}")
-        print(f"Son iguales: {user.organization == application.offer.organization}")
-        # Solo managers pueden actualizar
         if (
             user.role != "manager"
             or user.organization != application.offer.organization
