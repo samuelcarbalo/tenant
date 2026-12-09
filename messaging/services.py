@@ -114,6 +114,20 @@ def create_job_application_conversation(application):
     return conversation
 
 
+DEFAULT_REAL_ESTATE_CONTACT_MESSAGE = (
+    "Hola, estoy interesado en esta propiedad. ¿Podríamos agendar una visita?"
+)
+
+
+def real_estate_contact_body(raw: str, offer) -> str:
+    """Texto que se persiste: el del usuario, o el predeterminado si llegó vacío."""
+    text = (raw or "").strip() or DEFAULT_REAL_ESTATE_CONTACT_MESSAGE
+    title = (getattr(offer, "title", "") or "").strip()
+    if title and title not in text:
+        text = f"{text}\n\nPropiedad: {title}"
+    return text
+
+
 def create_real_estate_conversation(*, offer, interested_user):
     """
     Crea conversación entre interesado y propietario/agente de una propiedad.
