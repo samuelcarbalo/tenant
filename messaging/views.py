@@ -144,13 +144,39 @@ class ConversationViewSet(viewsets.ModelViewSet):
         if before:
             queryset = queryset.filter(created_at__lt=before)
 
-        page = self.paginate_queryset(queryset.order_by("-created_at"))
-        messages = list(reversed(page)) if page else list(queryset.order_by("-created_at")[:20])
-        messages = list(reversed(messages)) if page else messages
+        after_id = (request.query_params.get("after_id") or "").strip()
+        after = (request.query_params.get("after") or "").strip()
+        if after_id or after:
+            if after_id:
+                anchor_time = (
+                    queryset.filter(pk=after_id).values_list("created_at", flat=True).first()
+                )
+                queryset = (
+                    queryset.filter(created_at__gt=anchor_time) if anchor_time else queryset.none()
+                )
+            else:
+                queryset = queryset.filter(created_at__gt=after)
+            messages = list(queryset.order_by("created_at")[:100])
+            serializer = MessageSerializer(messages, many=True, context={"request": request})
+            return Response(
+                {
+                    "links": {"next": None, "previous": None},
+                    "count": len(messages),
+                    "total_pages": 1,
+                    "current_page": 1,
+                    "results": serializer.data,
+                }
+            )
 
-        serializer = MessageSerializer(messages, many=True, context={"request": request})
+        # Página más reciente, devuelta en orden cronológico (antiguo → reciente).
+        page = self.paginate_queryset(queryset.order_by("-created_at"))
         if page is not None:
+            messages = list(reversed(list(page)))
+            serializer = MessageSerializer(messages, many=True, context={"request": request})
             return self.get_paginated_response(serializer.data)
+
+        messages = list(queryset.order_by("created_at")[:20])
+        serializer = MessageSerializer(messages, many=True, context={"request": request})
         return Response(serializer.data)
 
     @action(detail=True, methods=["post"])
