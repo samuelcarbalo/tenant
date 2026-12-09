@@ -177,6 +177,34 @@ def send_message(*, conversation, sender, body, system_generated=False):
     return message
 
 
+_VIEWER_TTL = 15
+
+
+def _viewer_cache_key(user_id):
+    return f"chat-viewer-user:{user_id}"
+
+
+def touch_conversation_viewer(conversation_id, user_id):
+    """Recuerda que este usuario tiene la conversación abierta ahora mismo."""
+    from django.core.cache import cache
+
+    cache.set(_viewer_cache_key(user_id), str(conversation_id), _VIEWER_TTL)
+
+
+def clear_conversation_viewer(conversation_id, user_id):
+    from django.core.cache import cache
+
+    key = _viewer_cache_key(user_id)
+    if cache.get(key) == str(conversation_id):
+        cache.delete(key)
+
+
+def is_conversation_viewer(conversation_id, user_id):
+    from django.core.cache import cache
+
+    return cache.get(_viewer_cache_key(user_id)) == str(conversation_id)
+
+
 def _notify_chat_participants(conversation, sender, message, preview):
     from notifications.services import notify_chat_message
 
@@ -187,11 +215,14 @@ def _notify_chat_participants(conversation, sender, message, preview):
             sender=sender,
             conversation_id=conversation.id,
             preview=preview,
+            already_read=is_conversation_viewer(conversation.id, p.user_id),
         )
 
 
 def mark_conversation_as_read(conversation, user):
-    """Marca todos los mensajes de una conversación como leídos para un usuario."""
+    """Marca el hilo y las notificaciones de esa conversación como leídos."""
+    from notifications.services import mark_chat_notifications_read
+
     now = timezone.now()
     participant = ConversationParticipant.objects.filter(
         conversation=conversation,
@@ -200,23 +231,26 @@ def mark_conversation_as_read(conversation, user):
     if not participant:
         return
 
+    previous_read = participant.last_read_at
     participant.last_read_at = now
     participant.save(update_fields=["last_read_at", "updated_at"])
+    touch_conversation_viewer(conversation.id, user.id)
 
     unread_messages = conversation.messages.filter(
         is_deleted=False,
         created_at__lte=now,
     ).exclude(sender=user)
+    if previous_read:
+        unread_messages = unread_messages.filter(created_at__gt=previous_read)
 
-    if participant.last_read_at:
-        # Solo mensajes nuevos desde la última lectura anterior
-        pass
-
-    read_records = [
-        MessageReadStatus(message=msg, user=user, read_at=now)
-        for msg in unread_messages
-    ]
-    MessageReadStatus.objects.bulk_create(read_records, ignore_conflicts=True)
+    MessageReadStatus.objects.bulk_create(
+        [
+            MessageReadStatus(message=msg, user=user, read_at=now)
+            for msg in unread_messages
+        ],
+        ignore_conflicts=True,
+    )
+    mark_chat_notifications_read(user=user, conversation_id=conversation.id)
 
 
 def get_user_unread_total(user):

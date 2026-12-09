@@ -5,8 +5,10 @@ from channels.db import database_sync_to_async
 from django.utils import timezone
 
 from .services import (
+    clear_conversation_viewer,
     mark_conversation_as_read,
     send_message,
+    touch_conversation_viewer,
     user_can_access_conversation,
 )
 
@@ -38,6 +40,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             self.room_group_name = f"chat_{self.conversation_id}"
             await self.channel_layer.group_add(self.room_group_name, self.channel_name)
             await self.accept()
+            await self._touch_viewer()
 
             await self.channel_layer.group_send(
                 self.room_group_name,
@@ -55,6 +58,8 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
 
     async def disconnect(self, close_code):
         try:
+            if getattr(self, "user", None) and getattr(self, "conversation_id", None):
+                await self._clear_viewer()
             if hasattr(self, "room_group_name"):
                 await self.channel_layer.group_discard(
                     self.room_group_name, self.channel_name
@@ -168,6 +173,15 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             body=body,
         )
         return MessageSerializer(message, context={"request": type("R", (), {"user": self.user})()}).data
+
+    @database_sync_to_async
+    def _touch_viewer(self):
+        if self.user and getattr(self.user, "is_authenticated", False):
+            touch_conversation_viewer(self.conversation_id, self.user.id)
+
+    @database_sync_to_async
+    def _clear_viewer(self):
+        clear_conversation_viewer(self.conversation_id, self.user.id)
 
     @database_sync_to_async
     def _mark_read(self):

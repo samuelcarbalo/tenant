@@ -295,6 +295,92 @@ class RealEstateAPITests(APITestCase):
         owner.refresh_from_db()
         self.assertEqual(owner.unread_count, 2)
 
+    def test_messages_are_chronological_and_after_is_incremental(self):
+        from messaging.models import Message
+
+        offer = self._offer(title="Orden chat")
+        self.client.force_authenticate(self.buyer)
+        started = self.client.post(
+            f"{API}/messaging/conversations/start-real-estate/",
+            {"offer_id": str(offer.id), "initial_message": "Primero"},
+            format="json",
+        )
+        self.assertEqual(started.status_code, status.HTTP_201_CREATED, started.data)
+        conv_id = started.data["id"]
+        second = self.client.post(
+            f"{API}/messaging/conversations/{conv_id}/send/",
+            {"body": "Segundo"},
+            format="json",
+        )
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED, second.data)
+
+        listed = self.client.get(f"{API}/messaging/conversations/{conv_id}/messages/")
+        self.assertEqual(listed.status_code, status.HTTP_200_OK, listed.data)
+        bodies = [row["body"] for row in listed.data["results"]]
+        self.assertEqual(len(bodies), 2)
+        self.assertTrue(bodies[0].startswith("Primero"), bodies[0])
+        self.assertEqual(bodies[1], "Segundo")
+
+        first = Message.objects.get(conversation_id=conv_id, body__startswith="Primero")
+        newer = self.client.get(
+            f"{API}/messaging/conversations/{conv_id}/messages/",
+            {"after_id": str(first.id)},
+        )
+        self.assertEqual(newer.status_code, status.HTTP_200_OK, newer.data)
+        self.assertEqual([row["body"] for row in newer.data["results"]], ["Segundo"])
+
+    def test_open_chat_clears_bell_for_that_thread(self):
+        from notifications.models import Notification
+
+        offer = self._offer(title="Casa alerta")
+        self.client.force_authenticate(self.buyer)
+        started = self.client.post(
+            f"{API}/messaging/conversations/start-real-estate/",
+            {"offer_id": str(offer.id), "initial_message": "Hola"},
+            format="json",
+        )
+        self.assertEqual(started.status_code, status.HTTP_201_CREATED, started.data)
+        conv_id = str(started.data["id"])
+
+        self.client.force_authenticate(self.manager)
+        bell = self.client.get(f"{API}/notifications/unread-count/")
+        self.assertEqual(bell.status_code, status.HTTP_200_OK, bell.data)
+        self.assertGreaterEqual(bell.data["unread_count"], 1)
+        note = Notification.objects.get(
+            user=self.manager,
+            type="chat_message",
+            extra_data__conversation_id=conv_id,
+        )
+        self.assertIsNone(note.read_at)
+
+        opened = self.client.get(f"{API}/messaging/conversations/{conv_id}/messages/")
+        self.assertEqual(opened.status_code, status.HTTP_200_OK, opened.data)
+        note.refresh_from_db()
+        self.assertIsNotNone(note.read_at)
+        bell = self.client.get(f"{API}/notifications/unread-count/")
+        self.assertEqual(bell.data["unread_count"], 0)
+        messages_badge = self.client.get(f"{API}/messaging/conversations/unread-count/")
+        self.assertEqual(messages_badge.data["unread_count"], 0)
+
+        self.client.force_authenticate(self.buyer)
+        follow_up = self.client.post(
+            f"{API}/messaging/conversations/{conv_id}/send/",
+            {"body": "Sigo en el chat"},
+            format="json",
+        )
+        self.assertEqual(follow_up.status_code, status.HTTP_201_CREATED, follow_up.data)
+
+        self.client.force_authenticate(self.manager)
+        self.assertFalse(
+            Notification.objects.filter(
+                user=self.manager,
+                type="chat_message",
+                read_at__isnull=True,
+            ).exists()
+        )
+        bell = self.client.get(f"{API}/notifications/unread-count/")
+        self.assertEqual(bell.data["unread_count"], 0)
+
     def test_buyer_cannot_chat_about_hidden_listing(self):
         offer = self._offer(moderation_status="pendiente_revision", is_active=False)
         self.client.force_authenticate(self.buyer)
