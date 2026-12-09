@@ -622,6 +622,13 @@ class Match(TimeStampedModel):
     class Meta:
         db_table = "matches"
         ordering = ["match_date"]
+        indexes = [
+            models.Index(fields=["tournament", "match_date"], name="match_tourn_date"),
+            models.Index(fields=["tournament", "status", "match_date"], name="match_tourn_stat_date"),
+            models.Index(fields=["status", "match_date"], name="match_status_date"),
+            models.Index(fields=["home_team", "match_date"], name="match_home_date"),
+            models.Index(fields=["away_team", "match_date"], name="match_away_date"),
+        ]
 
     def __str__(self):
         return f"{self.home_team.name} vs {self.away_team.name}"
@@ -702,6 +709,10 @@ class MatchEvent(TimeStampedModel):
     class Meta:
         db_table = "match_events"
         ordering = ["minute", "created_at"]
+        indexes = [
+            models.Index(fields=["match", "minute", "created_at"], name="evt_match_minute"),
+            models.Index(fields=["player", "event_type"], name="evt_player_type"),
+        ]
 
     def __str__(self):
         return f"{self.event_type} - {self.match} ({self.minute}')"
@@ -749,6 +760,9 @@ class MatchLineup(TimeStampedModel):
         db_table = "match_lineups"
         unique_together = ["match", "player", "entry_number"]
         ordering = ["batting_order", "-is_starter", "jersey_number"]
+        indexes = [
+            models.Index(fields=["match", "team"], name="lineup_match_team"),
+        ]
 
     def __str__(self):
         role = "Titular" if self.is_starter else "Suplente"
