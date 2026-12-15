@@ -73,6 +73,25 @@ def notify_job_status_change(*, application):
     )
 
 
+def notify_signup_bonus(*, user, credits: int):
+    """Aviso in-app del regalo de créditos al registrarse."""
+    return create_notification(
+        user=user,
+        notification_type=NotificationType.SIGNUP_BONUS,
+        message=(
+            f"Te regalamos {credits} créditos por crear tu cuenta. "
+            "Ya puedes usarlos en empleos, inmuebles y demás servicios."
+        ),
+        extra_data={
+            "title": "¡Créditos de bienvenida!",
+            "link": "/creditos?tab=historial",
+            "user_id": str(user.id),
+            "credits_added": credits,
+            "credits": credits,
+        },
+    )
+
+
 def notify_payment_success(
     *,
     user,
