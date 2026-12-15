@@ -11,6 +11,9 @@ from payments.packages import (
 
 INSUFFICIENT_STORE_CREDITS = "Créditos insuficientes para publicar en la tienda."
 
+# Regalo al registrarse (persona o empresa). No aplica a altas internas.
+SIGNUP_BONUS_CREDITS = 1000
+
 
 class InsufficientCredits(APIException):
     status_code = 402

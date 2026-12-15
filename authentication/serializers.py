@@ -6,6 +6,7 @@ from django.db import transaction
 from django.core.cache import cache
 from django.utils import timezone
 
+from .credits import SIGNUP_BONUS_CREDITS
 from .terms import CURRENT_TERMS_VERSION
 
 from organizations.models import Organization
@@ -207,7 +208,7 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
             )
             if user_type == "company":
                 validated_data["role"] = "manager"
-                validated_data["credits"] = 50
+            validated_data["credits"] = SIGNUP_BONUS_CREDITS
 
             # Crear usuario - ahora sí llegan los campos
             user = User.objects.create_user(
@@ -225,6 +226,11 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
             Profile.objects.create(
                 user=user, organization=organization, dynamic_data={}
             )
+
+            if user.credits:
+                from notifications.services import notify_signup_bonus
+
+                notify_signup_bonus(user=user, credits=user.credits)
 
             return user
 

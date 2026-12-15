@@ -11,6 +11,7 @@ class NotificationType(models.TextChoices):
     PAYMENT_SUCCESS = "payment_success", "Pago aprobado"
     PAYMENT_PENDING = "payment_pending", "Pago pendiente"
     PAYMENT_FAILED = "payment_failed", "Pago fallido"
+    SIGNUP_BONUS = "signup_bonus", "Créditos de bienvenida"
 
 
 class Notification(TimeStampedModel):
