@@ -417,6 +417,11 @@ class ProductViewSet(viewsets.ModelViewSet):
             return _catalog_error(e)
 
     def perform_create(self, serializer):
+        from django.db import transaction
+
+        from authentication.credits import charge_store_publish
+        from authentication.models import User
+
         org = resolve_request_organization(self.request)
         if not org:
             from rest_framework.exceptions import ValidationError
@@ -424,7 +429,10 @@ class ProductViewSet(viewsets.ModelViewSet):
             raise ValidationError(
                 {"detail": "No se pudo resolver la organización (cabecera X-Tenant)."}
             )
-        product = serializer.save(organization=org, created_by=self.request.user)
+        with transaction.atomic():
+            fresh = User.objects.select_for_update().get(pk=self.request.user.pk)
+            charge_store_publish(fresh)
+            product = serializer.save(organization=org, created_by=self.request.user)
         invalidate_catalog_cache(str(org.id), product.slug)
 
     def update(self, request, *args, **kwargs):
@@ -856,7 +864,7 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
                 "preference_id": pref.get("preference_id"),
                 "init_point": pref.get("init_point"),
                 "sandbox_init_point": pref.get("sandbox_init_point"),
-                "is_production": pref.get("is_production", mp.is_production),
+                "is_production": bool(pref.get("is_production", mp.is_production)),
             }
         )
         return Response(payload, status=status.HTTP_201_CREATED)

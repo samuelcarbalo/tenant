@@ -72,6 +72,15 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
         help_text="Nombre de la empresa si el usuario es tipo empresa",
     )
     credits = models.PositiveIntegerField(default=0)
+    store_unlimited_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Hasta esta fecha publicar en la tienda no descuenta créditos.",
+    )
+    store_unlimited_activations_pending = models.PositiveIntegerField(
+        default=0,
+        help_text="Activaciones de tienda ilimitada compradas y aún no usadas.",
+    )
     is_unlimited_credits = models.BooleanField(
         default=False,
         help_text="Si es True, el usuario no consume créditos al publicar.",
