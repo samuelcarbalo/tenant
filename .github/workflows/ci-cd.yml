@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  deployments: write
 
 concurrency:
   group: tenant-ci-cd-${{ github.ref }}
@@ -55,12 +56,14 @@ jobs:
     if: >-
       needs.ci.result == 'success' &&
       (
-        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'push' && github.ref_name == 'main') ||
         (github.event_name == 'workflow_dispatch' && inputs.deploy == true)
       )
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: production
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL || 'https://missingdigitalback.onrender.com' }}
     env:
       RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
