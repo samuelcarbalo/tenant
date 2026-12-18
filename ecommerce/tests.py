@@ -374,6 +374,7 @@ class CheckoutAPITests(EcommerceBaseTest):
     @patch("ecommerce.views.MercadoPagoService")
     def test_checkout_creates_preference(self, MockMP):
         mock = MockMP.return_value
+        mock.is_production = False
         mock.create_preference_from_items.return_value = {
             "preference_id": "pref-shop-1",
             "init_point": "https://mp.example/init",

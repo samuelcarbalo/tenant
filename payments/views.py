@@ -102,7 +102,7 @@ class PaymentViewSet(viewsets.ViewSet):
                 "preference_id": pref["preference_id"],
                 "init_point": pref.get("init_point"),
                 "sandbox_init_point": pref.get("sandbox_init_point"),
-                "is_production": pref.get("is_production", mp.is_production),
+                "is_production": bool(pref.get("is_production", mp.is_production)),
                 "order_id": order.id,
                 "base_amount": breakdown["base_amount"],
                 "fee_amount": breakdown["fee_amount"],

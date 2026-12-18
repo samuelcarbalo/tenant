@@ -5,6 +5,36 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _organization_by_cached_id(cache_key, lookup):
+    """
+    Guarda solo el id. Una instancia cacheada sigue apuntando a la fila
+    anterior cuando el test (o un alta nueva) recrea la organización.
+    """
+    from organizations.models import Organization
+
+    cached = None
+    try:
+        cached = cache.get(cache_key)
+    except Exception:
+        logger.exception("Cache get falló para %s", cache_key)
+    cached_id = cached if isinstance(cached, str) else None
+    if cached is not None and cached_id is None:
+        cache.delete(cache_key)
+    if cached_id:
+        try:
+            return Organization.objects.get(id=cached_id, is_active=True)
+        except (Organization.DoesNotExist, ValueError):
+            cache.delete(cache_key)
+
+    organization = lookup()
+    if organization is not None:
+        try:
+            cache.set(cache_key, str(organization.pk), 60 * 60 * 24)
+        except Exception:
+            logger.exception("Cache set falló para %s", cache_key)
+    return organization
+
+
 class OrganizationMiddleware(MiddlewareMixin):
     """
     Middleware que agrega la organización actual al request
@@ -20,41 +50,27 @@ class OrganizationMiddleware(MiddlewareMixin):
         
         # Buscar por slug (cabecera X-Tenant)
         if org_slug:
-            cache_key = f'org_slug_{org_slug}'
-            try:
-                organization = cache.get(cache_key)
-            except Exception:
-                logger.exception("Cache get falló para org slug=%s", org_slug)
-                organization = None
-            if not organization:
-                from organizations.models import Organization
+            from organizations.models import Organization
+
+            def lookup():
                 try:
-                    organization = Organization.objects.get(slug=org_slug, is_active=True)
-                    try:
-                        cache.set(cache_key, organization, 60 * 60 * 24)
-                    except Exception:
-                        logger.exception("Cache set falló para org slug=%s", org_slug)
+                    return Organization.objects.get(slug=org_slug, is_active=True)
                 except Organization.DoesNotExist:
-                    pass
+                    return None
+
+            organization = _organization_by_cached_id(f"org_slug_{org_slug}", lookup)
         
         # Buscar por ID (cabecera X-Organization-ID) si no se resolvió por slug
         elif org_id:
-            cache_key = f'org_id_{org_id}'
-            try:
-                organization = cache.get(cache_key)
-            except Exception:
-                logger.exception("Cache get falló para org id=%s", org_id)
-                organization = None
-            if not organization:
-                from organizations.models import Organization
+            from organizations.models import Organization
+
+            def lookup():
                 try:
-                    organization = Organization.objects.get(id=org_id, is_active=True)
-                    try:
-                        cache.set(cache_key, organization, 60 * 60 * 24)
-                    except Exception:
-                        logger.exception("Cache set falló para org id=%s", org_id)
-                except Organization.DoesNotExist:
-                    pass
+                    return Organization.objects.get(id=org_id, is_active=True)
+                except (Organization.DoesNotExist, ValueError):
+                    return None
+
+            organization = _organization_by_cached_id(f"org_id_{org_id}", lookup)
 
         # Fallback: Usar la organización del usuario si está autenticado
         if not organization and hasattr(request, 'user') and request.user.is_authenticated:

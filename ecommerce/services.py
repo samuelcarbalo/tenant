@@ -55,8 +55,10 @@ def resolve_cart_lines(*, organization, items: list[dict], lock: bool = False):
         is_active=True,
     )
     if lock:
-        # of=("self",) evita LEFT JOIN de FKs nulos (category) con FOR UPDATE en PostgreSQL.
-        qs = qs.select_for_update(of=("self",))
+        # Postgres no puede FOR UPDATE si category (FK nulo) entra en el JOIN.
+        from core.db import lock_rows
+
+        qs = lock_rows(qs)
     products = {str(p.id): p for p in qs}
     if len(products) != len(set(product_ids)):
         raise ValueError("Uno o más productos no están disponibles.")

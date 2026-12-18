@@ -34,7 +34,7 @@ En Render, desactiva **Auto-Deploy** del servicio. Si sigue activo, Render publi
 | `RENDER_SERVICE_ID` | El id `srv-…` del servicio (está en la URL del dashboard de Render) |
 | `PRODUCTION_URL` | `https://missingdigitalback.onrender.com` |
 
-Crea el environment **`production`** en GitHub. Si quieres un freno extra, exige un revisor antes de desplegar.
+Crea el environment **`production`** en GitHub (Settings → Environments). Para que el merge a `main` despliegue solo, ese environment no debe exigir revisores. En «Deployment branches» incluye `main`. Los secretos `RENDER_DEPLOY_HOOK_URL` y `RENDER_API_KEY`, y las variables `RENDER_SERVICE_ID` y `PRODUCTION_URL`, pueden vivir en el repositorio o en ese environment. Si falta uno, el job se detiene y GitHub no marca el deployment como exitoso.
 
 ## Probarlo sin publicar
 
