@@ -11,10 +11,36 @@ on:
 jobs:
   ping-health:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 12
     steps:
       - name: GET /healthz
         run: |
-          curl -fsS --max-time 90 \
-            -o /dev/null -w "HTTP %{http_code} in %{time_total}s\n" \
-            "https://missingdigitalback.onrender.com/healthz"
+          set -eu
+          url="https://missingdigitalback.onrender.com/healthz"
+          ok=0
+          last_code="000"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            body_file="$(mktemp)"
+            set +e
+            last_code="$(curl -sS --max-time 60 -o "$body_file" -w "%{http_code}" "$url")"
+            curl_exit=$?
+            set -e
+            if [ "$curl_exit" -ne 0 ] || [ -z "$last_code" ]; then
+              last_code="000"
+            fi
+            echo "Intento $attempt: HTTP $last_code"
+            if [ "$last_code" = "200" ] && grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"' "$body_file"; then
+              echo "healthz healthy"
+              ok=1
+              rm -f "$body_file"
+              break
+            fi
+            rm -f "$body_file"
+            if [ "$attempt" -lt 8 ]; then
+              sleep 5
+            fi
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::/healthz no respondió 200 healthy tras 8 intentos (último HTTP ${last_code}). Un 404 o 500 que se repite no es un arranque lento."
+            exit 1
+          fi
