@@ -228,7 +228,7 @@ python manage.py test core.tests_api_integration --settings=config.settings.deve
 python scripts/smoke_test_api.py
 ```
 
-CI en GitHub (lint de migraciones + esta suite) y el deploy a Render solo desde `main`: [docs/CI_CD.md](docs/CI_CD.md).
+CI en GitHub (lint de migraciones + esta suite) en `test` y `main`. Render publica producción al fusionar en `main`: [docs/CI_CD.md](docs/CI_CD.md).
 
 **Cobertura de tests de integración** (`core/tests_api_integration.py`):
 

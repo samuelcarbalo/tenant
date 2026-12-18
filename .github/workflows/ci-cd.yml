@@ -1,23 +1,17 @@
-name: CI/CD
+name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, test]
   pull_request:
-    branches: [main]
+    branches: [main, test]
   workflow_dispatch:
-    inputs:
-      deploy:
-        description: Desplegar a producción después de pasar las pruebas
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  deployments: write
 
 concurrency:
-  group: tenant-ci-cd-${{ github.ref }}
+  group: tenant-ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -49,113 +43,3 @@ jobs:
 
       - name: Suite de pruebas
         run: python manage.py test --settings=config.settings.development --verbosity=1
-
-  deploy:
-    name: Despliegue a producción
-    needs: ci
-    if: >-
-      needs.ci.result == 'success' &&
-      (
-        (github.event_name == 'push' && github.ref_name == 'main') ||
-        (github.event_name == 'workflow_dispatch' && inputs.deploy == true)
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment:
-      name: production
-      url: ${{ vars.PRODUCTION_URL || 'https://missingdigitalback.onrender.com' }}
-    env:
-      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-      RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
-      PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
-    steps:
-      - name: Comprobar secretos y variables
-        run: |
-          set -eu
-          missing=0
-          require() {
-            if [ -z "$2" ]; then
-              echo "::error::Falta $1 en GitHub (Settings → Secrets and variables → Actions)."
-              missing=1
-            fi
-          }
-          require "secret RENDER_DEPLOY_HOOK_URL" "$RENDER_DEPLOY_HOOK_URL"
-          require "secret RENDER_API_KEY" "$RENDER_API_KEY"
-          require "variable RENDER_SERVICE_ID" "$RENDER_SERVICE_ID"
-          require "variable PRODUCTION_URL" "$PRODUCTION_URL"
-          exit "$missing"
-
-      - name: Disparar deploy en Render y esperar a que quede live
-        run: |
-          python - <<'PY'
-          import json, os, sys, time, urllib.error, urllib.request
-
-          hook = os.environ["RENDER_DEPLOY_HOOK_URL"]
-          api_key = os.environ["RENDER_API_KEY"]
-          service_id = os.environ["RENDER_SERVICE_ID"]
-          fail = {"build_failed", "update_failed", "canceled", "deactivated"}
-
-          def request(url, method="GET"):
-              headers = {"Accept": "application/json"}
-              if "api.render.com/v1/" in url:
-                  headers["Authorization"] = f"Bearer {api_key}"
-              req = urllib.request.Request(url, data=b"" if method == "POST" else None, headers=headers, method=method)
-              try:
-                  with urllib.request.urlopen(req, timeout=60) as resp:
-                      raw = resp.read().decode()
-                      return json.loads(raw) if raw.strip() else {}
-              except urllib.error.HTTPError as exc:
-                  print(f"HTTP {exc.code} al hablar con Render", file=sys.stderr)
-                  sys.exit(1)
-              except urllib.error.URLError:
-                  print("Render no respondió", file=sys.stderr)
-                  sys.exit(1)
-
-          created = request(hook, method="POST")
-          deploy = created.get("deploy") if isinstance(created.get("deploy"), dict) else created
-          deploy_id = (deploy or {}).get("id") or ""
-          print(f"deploy_id={deploy_id or 'desconocido'} status={(deploy or {}).get('status', 'accepted')}")
-
-          deadline = time.time() + 20 * 60
-          status = ""
-          while time.time() < deadline:
-              if deploy_id:
-                  payload = request(f"https://api.render.com/v1/services/{service_id}/deploys/{deploy_id}")
-                  current = payload.get("deploy") if isinstance(payload.get("deploy"), dict) else payload
-              else:
-                  payload = request(f"https://api.render.com/v1/services/{service_id}/deploys?limit=1")
-                  row = payload[0] if isinstance(payload, list) and payload else {}
-                  current = row.get("deploy") if isinstance(row, dict) else {}
-                  deploy_id = current.get("id") or deploy_id
-              status = (current or {}).get("status") or ""
-              print(f"status={status or 'pendiente'}")
-              if status == "live":
-                  sys.exit(0)
-              if status in fail:
-                  print(f"El deploy terminó en {status}", file=sys.stderr)
-                  sys.exit(1)
-              time.sleep(20)
-          print("Tiempo de espera agotado antes de que el deploy quedara live", file=sys.stderr)
-          sys.exit(1)
-          PY
-
-      - name: Smoke check
-        run: |
-          set -eu
-          base="${PRODUCTION_URL%/}"
-          ok=0
-          for attempt in 1 2 3 4 5 6; do
-            body="$(curl -fsS --max-time 90 "$base/healthz" || true)"
-            if printf '%s' "$body" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
-              echo "healthz healthy"
-              ok=1
-              break
-            fi
-            echo "Intento $attempt: healthz aún no responde healthy"
-            sleep 10
-          done
-          if [ "$ok" != "1" ]; then
-            echo "::error::El servicio no confirmó /healthz tras el deploy."
-            exit 1
-          fi
