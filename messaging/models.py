@@ -13,6 +13,7 @@ class ConversationType(models.TextChoices):
     JOB = "job", "Empleo"
     REAL_ESTATE = "real_estate", "Bienes Raíces"
     GENERAL = "general", "General"
+    SUPPORT = "support", "Soporte"
 
 
 class Conversation(TimeStampedModel):
@@ -69,6 +70,11 @@ class Conversation(TimeStampedModel):
                 fields=["content_type", "object_id", "initiated_by"],
                 condition=models.Q(content_type__isnull=False, object_id__isnull=False),
                 name="unique_conversation_per_context_initiator",
+            ),
+            models.UniqueConstraint(
+                fields=["initiated_by"],
+                condition=models.Q(conversation_type="support", is_active=True),
+                name="unique_open_support_per_user",
             ),
         ]
 

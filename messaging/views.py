@@ -1,14 +1,15 @@
 from django.contrib.contenttypes.models import ContentType
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import viewsets, status, filters
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from core.permissions import IsOrganizationMember
 from authentication.models import User
 
-from .models import Conversation, ConversationParticipant, Message
+from .models import Conversation, ConversationParticipant, ConversationType, Message
 from .permissions import IsConversationParticipant, IsMessageSender
 from .serializers import (
     ConversationListSerializer,
@@ -18,11 +19,15 @@ from .serializers import (
     MessageCreateSerializer,
     MessageUpdateSerializer,
 )
+from core.permissions import user_is_module_super_admin
+
 from .services import (
+    SupportUnavailable,
     create_real_estate_conversation,
     get_or_create_conversation,
     get_user_unread_total,
     mark_conversation_as_read,
+    open_support_conversation,
     real_estate_contact_body,
     send_message,
     user_can_access_conversation,
@@ -53,14 +58,26 @@ class ConversationViewSet(viewsets.ModelViewSet):
             user=user,
         ).values_list("conversation_id", flat=True)
 
+        visibility = Q(id__in=participant_conv_ids)
+        if user_is_module_super_admin(user):
+            visibility |= Q(conversation_type=ConversationType.SUPPORT)
         return (
-            Conversation.objects.filter(
-                id__in=participant_conv_ids,
-                is_active=True,
-            )
-            .select_related("content_type", "organization")
+            Conversation.objects.filter(visibility, is_active=True)
+            .select_related("content_type", "organization", "initiated_by")
             .prefetch_related("participants__user")
         )
+
+    def get_object(self):
+        conversation = super().get_object()
+        if (
+            conversation.conversation_type == ConversationType.SUPPORT
+            and user_is_module_super_admin(self.request.user)
+        ):
+            ConversationParticipant.objects.get_or_create(
+                conversation=conversation,
+                user=self.request.user,
+            )
+        return conversation
 
     def get_serializer_class(self):
         if self.action == "retrieve":
@@ -337,3 +354,16 @@ class MessageViewSet(viewsets.GenericViewSet):
         message.is_deleted = True
         message.save(update_fields=["is_deleted", "updated_at"])
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def open_support(request):
+    """Abre o reutiliza el chat de soporte del usuario autenticado."""
+    try:
+        conversation, created = open_support_conversation(request.user, request)
+    except SupportUnavailable as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    out = ConversationDetailSerializer(conversation, context={"request": request})
+    return Response(out.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)

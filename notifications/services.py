@@ -24,12 +24,29 @@ def create_notification(*, user, notification_type, message, extra_data=None):
     return notification
 
 
-def notify_chat_message(*, recipient, sender, conversation_id, preview, already_read=False):
+def notify_chat_message(
+    *,
+    recipient,
+    sender,
+    conversation_id,
+    preview,
+    already_read=False,
+    support_request=False,
+    support_reply=False,
+):
     """Crea la alerta del chat. Si el destinatario ya tiene ese hilo abierto, nace leída."""
+    name = sender.full_name or sender.username
+    snippet = preview[:120]
+    if support_request:
+        text = f"Nuevo mensaje de soporte de {name}: {snippet}"
+    elif support_reply:
+        text = f"Soporte Chéver respondió: {snippet}"
+    else:
+        text = f"Nuevo mensaje de {name}: {snippet}"
     notification = Notification.objects.create(
         user=recipient,
         type=NotificationType.CHAT_MESSAGE,
-        message=f"Nuevo mensaje de {sender.full_name or sender.username}: {preview[:120]}",
+        message=text,
         read_at=timezone.now() if already_read else None,
         extra_data={
             "link": f"/messages/{conversation_id}",

@@ -105,6 +105,14 @@ class ConversationListSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if not request or not request.user.is_authenticated:
             return None
+        if (
+            obj.conversation_type == "support"
+            and obj.initiated_by_id
+            and obj.initiated_by_id != request.user.id
+        ):
+            return UserMinimalSerializer(obj.initiated_by).data
+        if obj.conversation_type == "support":
+            return None
         for p in obj.participants.all():
             if p.user_id != request.user.id:
                 return UserMinimalSerializer(p.user).data

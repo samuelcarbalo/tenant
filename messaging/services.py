@@ -157,6 +157,13 @@ def send_message(*, conversation, sender, body, system_generated=False):
         conversation=conversation,
         user=sender,
     ).exists()
+    if (
+        not is_participant
+        and conversation.conversation_type == ConversationType.SUPPORT
+        and _is_support_agent(sender)
+    ):
+        ConversationParticipant.objects.get_or_create(conversation=conversation, user=sender)
+        is_participant = True
     if not is_participant and not system_generated:
         raise PermissionError("No eres participante de esta conversación.")
 
@@ -171,6 +178,8 @@ def send_message(*, conversation, sender, body, system_generated=False):
         conversation.last_message_preview = preview
         conversation.save(update_fields=["last_message_at", "last_message_preview", "updated_at"])
 
+    if conversation.conversation_type == ConversationType.SUPPORT:
+        _ensure_participants(conversation, support_agents())
     if not system_generated:
         _notify_chat_participants(conversation, sender, message, preview)
 
@@ -209,6 +218,8 @@ def _notify_chat_participants(conversation, sender, message, preview):
     from notifications.services import notify_chat_message
 
     participants = conversation.participants.select_related("user").exclude(user=sender)
+    support = conversation.conversation_type == ConversationType.SUPPORT
+    requester_note = support and sender.id == conversation.initiated_by_id
     for p in participants:
         notify_chat_message(
             recipient=p.user,
@@ -216,6 +227,8 @@ def _notify_chat_participants(conversation, sender, message, preview):
             conversation_id=conversation.id,
             preview=preview,
             already_read=is_conversation_viewer(conversation.id, p.user_id),
+            support_request=requester_note,
+            support_reply=support and not requester_note,
         )
 
 
@@ -253,6 +266,91 @@ def mark_conversation_as_read(conversation, user):
     mark_chat_notifications_read(user=user, conversation_id=conversation.id)
 
 
+class SupportUnavailable(Exception):
+    """No se puede abrir el chat de soporte (sin agentes o sin organización)."""
+
+
+def _is_support_agent(user) -> bool:
+    from core.permissions import user_is_module_super_admin
+
+    if not user or not getattr(user, "is_active", True):
+        return False
+    return user_is_module_super_admin(user)
+
+
+def support_agents():
+    """Superusuarios y Super Admin Nivel 1 o 2. Son quienes atienden soporte."""
+    from django.db.models import Q
+
+    from authentication.models import User
+    from core.permissions import PLATFORM_SUPER_ADMIN_ROLES
+
+    return list(
+        User.objects.filter(is_active=True).filter(
+            Q(is_superuser=True)
+            | Q(admin_level__in=[User.ADMIN_LEVEL_ROOT, User.ADMIN_LEVEL_DELEGATE])
+            | Q(role__in=PLATFORM_SUPER_ADMIN_ROLES)
+        )
+    )
+
+
+def open_support_conversation(user, request):
+    """
+    Reutiliza el hilo de soporte abierto de este usuario, o crea uno nuevo.
+    Los participantes son el usuario y los superusuarios / Super Admin Nivel 1 y 2.
+    """
+    from django.db import IntegrityError, transaction
+
+    from core.permissions import resolve_request_organization
+    from organizations.models import Organization
+
+    agents = [agent for agent in support_agents() if agent.pk != user.pk]
+    if not agents:
+        raise SupportUnavailable("No hay un superusuario disponible para atender soporte.")
+
+    organization = getattr(user, "organization", None) or resolve_request_organization(request)
+    if organization is None:
+        organization = Organization.objects.filter(is_active=True).order_by("created_at").first()
+    if organization is None:
+        raise SupportUnavailable("No hay una organización para abrir el chat de soporte.")
+
+    existing = (
+        Conversation.objects.filter(
+            conversation_type=ConversationType.SUPPORT,
+            initiated_by=user,
+            is_active=True,
+        )
+        .order_by("-last_message_at", "-created_at")
+        .first()
+    )
+    participants = [user, *agents]
+    if existing:
+        _ensure_participants(existing, participants)
+        if existing.subject != "Soporte Chéver":
+            existing.subject = "Soporte Chéver"
+            existing.save(update_fields=["subject", "updated_at"])
+        return existing, False
+
+    try:
+        with transaction.atomic():
+            conversation = Conversation.objects.create(
+                organization=organization,
+                subject="Soporte Chéver",
+                conversation_type=ConversationType.SUPPORT,
+                initiated_by=user,
+            )
+            _ensure_participants(conversation, participants)
+            return conversation, True
+    except IntegrityError:
+        existing = Conversation.objects.get(
+            conversation_type=ConversationType.SUPPORT,
+            initiated_by=user,
+            is_active=True,
+        )
+        _ensure_participants(existing, participants)
+        return existing, False
+
+
 def get_user_unread_total(user):
     """Total de mensajes no leídos del usuario en todas sus conversaciones."""
     total = 0
@@ -268,6 +366,11 @@ def get_user_unread_total(user):
 def user_can_access_conversation(user, conversation):
     """Verifica si el usuario es participante de la conversación."""
     if user.is_superuser:
+        return True
+    if (
+        conversation.conversation_type == ConversationType.SUPPORT
+        and _is_support_agent(user)
+    ):
         return True
     return ConversationParticipant.objects.filter(
         conversation=conversation,
